@@ -1,7 +1,18 @@
+import type { StoredView } from './types.js'
+import { History } from './History.js'
+import { History as HistoryIcon } from 'lucide-react'
 import React, { useState, useRef, useEffect, useMemo, useLayoutEffect } from 'react'
 import { useReactTable, getCoreRowModel, type ColumnSizingState } from '@tanstack/react-table'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
+  Maximize2,
+  Minimize2,
+  Ellipsis,
+  PaintBucket,
+  ListChecks,
+  EyeOff,
+  ArrowLeftRight,
+  ChevronDown as MenuDown,
   ArrowUpDown,
   ArrowUp,
   ArrowDown,
@@ -32,6 +43,7 @@ import {
   Rows3,
 } from 'lucide-react'
 import { useColumnGestures } from './columns.js'
+import { rangeStats, fillRows, ValuesPanel, RulesPanel, toneFor } from './Sheet.js'
 import { useWindow } from './window.js'
 import { get, downloadCSV } from './source.js'
 import { useEditor, parseValue } from './edit.js'
@@ -84,13 +96,24 @@ export function AdvancedTable<T extends RecordBase>({
     const saved = readPrefs(storageKey)
     return saved?.schema === schema ? saved : null
   }, [storageKey, schema])
-  const [saved, save] = useState<View[]>(prefs?.saved || [])
-  const [v, setV] = useState<View>(prefs?.v || views[0] || defaultView)
+  const workspace = source.workspace
+  const [library, receive] = useState<StoredView[]>([])
+  const [local, save] = useState<View[]>([])
+  const saved = workspace
+    ? library.map((x) => (x.mine ? x.view : { ...x.view, name: x.view.name + ' · ' + x.owner }))
+    : local
+  const [v, setV] = useState<View>(() =>
+    prefs?.v ? { ...views.find((x) => x.name === prefs.v.name), ...prefs.v } : views[0] || defaultView,
+  )
   const [search, setSearch] = useState(v.search || '')
   const [page, setPage] = useState(0)
   const [jump, setJump] = useState('')
   const [scope, focus] = useState<string>()
   const [version, bump] = useState(0)
+  const [column, setColumn] = useState(0)
+  const [fullScreen, enlarge] = useState(false)
+  const shell = useRef<HTMLElement>(null)
+  const [fill, filling] = useState<number>()
   const [panel, open] = useState<Panel>()
   const [expanded, expand] = useState<Id[]>([])
   const [folded, fold] = useState<string[]>([])
@@ -116,12 +139,32 @@ export function AdvancedTable<T extends RecordBase>({
     editing(undefined)
   }
   const editor = useEditor(source, refresh, notify)
+  useEffect(() => {
+    if (!workspace) return
+    let live = true
+    workspace
+      .views()
+      .then((list) => {
+        if (!live) return
+        receive(list)
+        const active = list.find(
+          (x) => (x.mine ? x.view.name : x.view.name + ' · ' + x.owner) === prefs?.v?.name,
+        )
+        if (active) view({ ...active.view, ...prefs.v })
+      })
+      .catch((err) => {
+        if (live) notify(err.message)
+      })
+    return () => {
+      live = false
+    }
+  }, [workspace])
   const virtual = v.mode === 'Virtual scroll' && !v.group && !childrenOf
   const sheet = v.mode === 'Spreadsheet'
   const group = v.group
   const limit = virtual ? 200 : v.limit || 100
   const segment = virtual ? 100000 : limit
-  const height = v.style === 'Dense' || sheet ? 35 : v.style === 'Card' ? 58 : 49
+  const height = v.style === 'Dense' || sheet ? 35 : v.style === 'Card' ? 54 : 41
   const offset = page * segment
   const [count, countRows] = useState(0)
   const pages = Math.max(1, Math.ceil(count / segment))
@@ -131,13 +174,14 @@ export function AdvancedTable<T extends RecordBase>({
       offset,
       limit,
       search: v.search || '',
+      selections: v.selections,
       sort: v.sort || noSort,
       filters: v.filters || noFilters,
       logic: v.logic || 'and',
       group: scope === undefined ? group : undefined,
       scope: scope !== undefined && group ? { field: group, value: scope } : undefined,
     }),
-    [offset, limit, v.search, v.filters, v.logic, v.sort, group, scope],
+    [offset, limit, v.search, v.filters, v.logic, v.sort, v.selections, group, scope],
   )
   const virtualizer = useVirtualizer({
     count: virtual ? totalInWindow : 0,
@@ -149,9 +193,20 @@ export function AdvancedTable<T extends RecordBase>({
   const slots = virtualizer.getVirtualItems()
   const first = slots[0]?.index || 0
   const last = slots.at(-1)?.index || 0
-  const { info, row, error, loading } = useWindow(source, base, version, first, last, onQuery)
+  const {
+    info,
+    row: original,
+    error,
+    loading,
+    calculating,
+  } = useWindow(source, base, version, first, last, onQuery)
+  const row = (i: number) => editor.overlay(original(i))
   useEffect(() => {
     if (info) {
+      if (info.total < 0) {
+        countRows(offset + Math.floor(first / limit) * limit + info.rows.length)
+        return
+      }
       countRows(info.total)
       if (info.total <= offset && page > 0) setPage(Math.max(0, Math.ceil(info.total / segment) - 1))
     }
@@ -164,11 +219,30 @@ export function AdvancedTable<T extends RecordBase>({
   useEffect(() => {
     if (storageKey)
       try {
-        localStorage.setItem(storageKey, JSON.stringify({ v: { ...v, sizes }, schema, saved }))
+        localStorage.setItem(
+          storageKey,
+          JSON.stringify({
+            v: {
+              name: v.name,
+              mode: v.mode,
+              style: v.style,
+              hidden: v.hidden,
+              pinned: v.pinned,
+              order: v.order,
+              limit: v.limit,
+              sort: v.sort,
+              group: v.group,
+              bands: v.bands,
+              totals: v.totals,
+              sizes,
+            },
+            schema,
+          }),
+        )
       } catch {
         notify('Browser storage is unavailable')
       }
-  }, [v, sizes, saved, storageKey, schema])
+  }, [v, sizes, storageKey, schema])
   useEffect(() => {
     const t = setTimeout(() => {
       if (search.trim() !== (v.search || '')) apply({ search: search.trim() })
@@ -403,12 +477,21 @@ export function AdvancedTable<T extends RecordBase>({
   }
   const editable = cols.filter((f) => f.editable)
   const selectedRows = Array.from(selected.values())
-  const exportRows = (items: T[]) => {
-    downloadCSV(
-      items,
-      cols.map((f) => f.key),
-    )
-    close()
+  const exportRows = async (items: T[]) => {
+    if (source.allowExport === false) return
+    const keys = cols.map((f) => f.key)
+    try {
+      if (source.exportRows)
+        await source.exportRows(
+          items.map((r) => r.id),
+          keys,
+        )
+      else downloadCSV(items, keys)
+      close()
+    } catch (err) {
+      close()
+      notify((err as Error).message)
+    }
   }
   async function exportAll() {
     try {
@@ -494,8 +577,8 @@ export function AdvancedTable<T extends RecordBase>({
     }
     try {
       const value = parseValue(f, draft, r)
+      editing(undefined)
       if (await editor.apply([{ row: r, patch: { [f.key]: value } }])) {
-        editing(undefined)
         pick(tab ? { i: p.i, j: Math.min(cols.length - 1, p.j + 1) } : p, false, true)
       }
     } catch (e) {
@@ -505,6 +588,21 @@ export function AdvancedTable<T extends RecordBase>({
   function keydown(e: React.KeyboardEvent) {
     if (e.target !== grid.current || edit) return
     const command = e.ctrlKey || e.metaKey
+    if (
+      command &&
+      e.key.toLowerCase() === 'd' &&
+      bounds &&
+      bounds.bottom > bounds.top &&
+      source.update
+    ) {
+      e.preventDefault()
+      try {
+        void editor.apply(fillRows({ ...bounds, bottom: bounds.top }, bounds.bottom, cols, getRow))
+      } catch (ex) {
+        notify((ex as Error).message)
+      }
+      return
+    }
     if (command && ['z', 'y'].includes(e.key.toLowerCase())) {
       e.preventDefault()
       if (e.key.toLowerCase() === 'y' || e.shiftKey) editor.redo?.()
@@ -545,6 +643,11 @@ export function AdvancedTable<T extends RecordBase>({
         }
       : undefined
   function copy(e: React.ClipboardEvent) {
+    if (source.allowExport === false) {
+      e.preventDefault()
+      notify('Copying is disabled')
+      return
+    }
     if (!bounds || edit) return
     e.preventDefault()
     const out: string[] = []
@@ -587,6 +690,96 @@ export function AdvancedTable<T extends RecordBase>({
       notify((err as Error).message)
     }
   }
+  const chosen = cols[column] || cols[0]
+  const selections = Object.entries(v.selections || {})
+  const selectedStats =
+    bounds && (bounds.top !== bounds.bottom || bounds.left !== bounds.right)
+      ? rangeStats(bounds, cols, getRow)
+      : ''
+  function fillTo(to: number) {
+    if (!bounds) return
+    try {
+      const changes = fillRows(bounds, to, cols, getRow)
+      if (changes.length) void editor.apply(changes)
+    } catch (err) {
+      notify((err as Error).message)
+    }
+  }
+  useEffect(() => {
+    if (fill === undefined) return
+    const finish = () => {
+      filling(undefined)
+      fillTo(fill)
+    }
+    const cancel = () => filling(undefined)
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') cancel()
+    }
+    window.addEventListener('pointerup', finish)
+    window.addEventListener('pointercancel', cancel)
+    window.addEventListener('blur', cancel)
+    window.addEventListener('keydown', escape)
+    return () => {
+      window.removeEventListener('pointerup', finish)
+      window.removeEventListener('pointercancel', cancel)
+      window.removeEventListener('blur', cancel)
+      window.removeEventListener('keydown', escape)
+    }
+  })
+  useEffect(() => {
+    const change = () => enlarge(document.fullscreenElement === shell.current)
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !document.fullscreenElement && !panel) enlarge(false)
+    }
+    document.addEventListener('fullscreenchange', change)
+    window.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('fullscreenchange', change)
+      window.removeEventListener('keydown', escape)
+    }
+  }, [panel])
+  function fullscreen() {
+    if (document.fullscreenElement === shell.current) void document.exitFullscreen()
+    else if (fullScreen) enlarge(false)
+    else if (document.fullscreenEnabled && shell.current)
+      void shell.current.requestFullscreen().catch(() => enlarge(true))
+    else enlarge(true)
+  }
+  function openColumn(j: number, el: HTMLElement) {
+    el.focus({ preventScroll: true })
+    setColumn(j)
+    open('Column')
+  }
+  function fit(field: Field<T>) {
+    const ctx = document.createElement('canvas').getContext('2d')!
+    ctx.font = '13px ' + getComputedStyle(grid.current!).fontFamily
+    const values = loaded.map((r) => {
+      const x = get(r, field.key)
+      return ctx.measureText(sheet ? String(x) : (field.format?.(x) ?? String(x))).width
+    })
+    const content = Math.max(0, ...values) + (field.render && !sheet ? 67 : 34)
+    return Math.max(
+      86,
+      Math.min(600, Math.ceil(Math.max(ctx.measureText(field.label).width + 64, content))),
+    )
+  }
+  function changePin(side: string) {
+    const key = chosen.key
+    apply({
+      pinned: {
+        left: order.filter((k) => (k === key ? side === 'left' : pins.left.includes(k))),
+        right: order.filter((k) => (k === key ? side === 'right' : pins.right.includes(k))),
+      },
+    })
+    close()
+  }
+  function saveValues(values?: string[]) {
+    const next = { ...v.selections }
+    if (values) next[chosen.key] = values
+    else delete next[chosen.key]
+    apply({ selections: next })
+    close()
+  }
   const queryPanels = { fields, v, apply, close }
   function cell(r: T, i: number, j: number) {
     const f = cols[j],
@@ -622,6 +815,16 @@ export function AdvancedTable<T extends RecordBase>({
         style={cellStyle(j)}
         role="gridcell"
         aria-colindex={j + 2}
+        data-tone={toneFor(r, f.key, v.rules)}
+        data-fill={
+          (fill !== undefined &&
+            bounds &&
+            j >= bounds.left &&
+            j <= bounds.right &&
+            i >= Math.min(fill, bounds.top) &&
+            i <= Math.max(fill, bounds.bottom)) ||
+          undefined
+        }
         aria-readonly={!source.update || !f.editable}
         aria-selected={!!range}
         className={
@@ -639,12 +842,26 @@ export function AdvancedTable<T extends RecordBase>({
           pick(p, e.shiftKey)
         }}
         onPointerEnter={() => {
-          if (dragging.current) pick(p, true)
+          if (fill !== undefined) filling(i)
+          else if (dragging.current) pick(p, true)
         }}
         onDoubleClick={() => {
           if (!isEdit) begin(p)
         }}
       >
+        {!edit && source.update && f.editable && bounds && i === bounds.bottom && j === bounds.right && (
+          <span
+            className="at-fill"
+            aria-label="Fill handle"
+            title="Drag up or down to repeat the selected values"
+            onPointerDown={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+              dragging.current = false
+              filling(i)
+            }}
+          />
+        )}
         {isEdit ? (
           <div className="at-editor" onPointerDown={(e) => e.stopPropagation()}>
             {f.options ? (
@@ -687,6 +904,17 @@ export function AdvancedTable<T extends RecordBase>({
   }
   const gridId = React.useId()
   const tabs = useRef<HTMLDivElement>(null)
+  // Reuse counts from visits to the same criteria without firing one request per tab.
+  const counts = useMemo(() => new Map<string, number>(), [source, version])
+  const criteria = (x: View) =>
+    JSON.stringify([x.search || '', x.filters || [], x.logic || 'and', x.selections || {}])
+  useEffect(() => {
+    if (info && info.total >= 0 && scope === undefined) {
+      if (counts.size >= 40) counts.delete(counts.keys().next().value!)
+      counts.set(criteria(v), info.total)
+    }
+  }, [counts, info, scope])
+
   useLayoutEffect(() => {
     const strip = tabs.current,
       tab = strip?.querySelector<HTMLElement>('[aria-pressed=true]')
@@ -694,7 +922,7 @@ export function AdvancedTable<T extends RecordBase>({
       const diff = tab.getBoundingClientRect().left - strip.getBoundingClientRect().left
       if (diff < 0 || diff + tab.clientWidth > strip.clientWidth) strip.scrollLeft += diff
     }
-  }, [v.name])
+  }, [v.name, library])
   function drop(e: React.DragEvent, r: T | null, key?: string) {
     e.preventDefault()
     setHover('')
@@ -830,7 +1058,7 @@ export function AdvancedTable<T extends RecordBase>({
       </div>
     )
   }
-  const headers = table.getFlatHeaders()
+
   const activeFilters = v.filters || []
   const btn = (name: Panel, icon: React.ReactNode, n = 0) => (
     <button
@@ -852,14 +1080,25 @@ export function AdvancedTable<T extends RecordBase>({
     else bands.push({ label: name, start: i + 2, span: 1 })
   }
   return (
-    <section className="atlas" aria-label={label} data-style={v.style || 'Default'}>
+    <section
+      ref={shell}
+      className={fullScreen ? 'atlas at-focus' : 'atlas'}
+      aria-label={label}
+      data-style={v.style || 'Default'}
+    >
       <div className="at-top">
         <div className="at-tabs" ref={tabs}>
           {[...views, ...saved].map((x, i) => (
             <button key={x.name} aria-pressed={v.name === x.name} onClick={() => view(x)}>
               {i >= views.length ? <Bookmark /> : x.group ? <Layers /> : i === 0 ? <Table2 /> : null}
               {x.name}
-              {v.name === x.name && <small>{fmt(count)}</small>}
+              {v.name === x.name ? (
+                <small>{calculating ? '…' : fmt(count)}</small>
+              ) : (
+                counts.has(criteria(x)) && (
+                  <small title="Last loaded count">{fmt(counts.get(criteria(x))!)}</small>
+                )
+              )}
             </button>
           ))}
           <button
@@ -872,6 +1111,14 @@ export function AdvancedTable<T extends RecordBase>({
           </button>
         </div>
         <div className="at-top-actions">
+          <button
+            className="at-icon"
+            title={fullScreen ? 'Exit fullscreen' : 'Fullscreen'}
+            aria-label={fullScreen ? 'Exit fullscreen' : 'Fullscreen'}
+            onClick={fullscreen}
+          >
+            {fullScreen ? <Minimize2 /> : <Maximize2 />}
+          </button>
           <button
             className="at-icon"
             title="Keyboard shortcuts"
@@ -891,7 +1138,7 @@ export function AdvancedTable<T extends RecordBase>({
           >
             <RefreshCw />
           </button>
-          {source.exportAll && (
+          {source.allowExport !== false && source.exportAll && (
             <button className="at-primary" onClick={() => open('Export')}>
               <ArrowDownToLine />
               Export
@@ -938,15 +1185,46 @@ export function AdvancedTable<T extends RecordBase>({
           </div>
         )}
         <div className="at-actions">
-          {btn('Filter', <ListFilter />, activeFilters.length)}
+          {btn('Filter', <ListFilter />, activeFilters.length + selections.length)}
           {btn('Sort', <ArrowUpDown />, v.sort?.length)}
           {fields.some((c) => c.groupable) && !childrenOf && btn('Group', <Layers />, group ? 1 : 0)}
           {btn('Columns', <Columns3 />)}
           {btn('Display', <SlidersHorizontal />)}
+          <button
+            className="at-action"
+            title="Table tools"
+            aria-label="Table tools"
+            onClick={() => open('Tools')}
+          >
+            <Ellipsis />
+          </button>
         </div>
       </div>
-      {(group || activeFilters.length > 0 || sheet || virtual) && (
+      {(group ||
+        activeFilters.length > 0 ||
+        selections.length > 0 ||
+        !!v.rules?.length ||
+        sheet ||
+        virtual) && (
         <div className="at-chips">
+          {selections.map(([k, values]) => (
+            <button
+              key={k}
+              onClick={() => {
+                const next = { ...v.selections }
+                delete next[k]
+                apply({ selections: next })
+              }}
+            >
+              {fields.find((f) => f.key === k)?.label} ·{' '}
+              {values.length === 1 ? values[0] || 'Blank' : values.length + ' values'} <X />
+            </button>
+          ))}
+          {!!v.rules?.length && (
+            <button onClick={() => open('Format')}>
+              <PaintBucket /> {v.rules.length} rules
+            </button>
+          )}
           {activeFilters.map((f, i) => (
             <button key={i} onClick={() => apply({ filters: activeFilters.filter((_, j) => i !== j) })}>
               {i > 0 ? (v.logic === 'or' ? 'or ' : 'and ') : ''}
@@ -1048,10 +1326,14 @@ export function AdvancedTable<T extends RecordBase>({
                   const f = cols[j],
                     index = v.sort?.findIndex((s) => s.id === f.key) ?? -1,
                     sorted = v.sort?.[index]
-                  const h = headers.find((h) => h.column.id === f.key)!
+
                   return (
                     <div
                       role="columnheader"
+                      onContextMenu={(e) => {
+                        e.preventDefault()
+                        openColumn(j, e.currentTarget.querySelector('button')!)
+                      }}
                       aria-sort={sorted ? (sorted.desc ? 'descending' : 'ascending') : 'none'}
                       key={f.key}
                       className={cellClass(j)}
@@ -1070,6 +1352,23 @@ export function AdvancedTable<T extends RecordBase>({
                         {sorted && (v.sort?.length || 0) > 1 && <small>{index + 1}</small>}
                       </button>
                       <span
+                        className="at-header-menu"
+                        role="button"
+                        tabIndex={0}
+                        aria-label={f.label + ' options'}
+                        title={f.label + ' options'}
+                        data-filter={!!v.selections?.[f.key] || undefined}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            openColumn(j, e.currentTarget)
+                          }
+                        }}
+                        onClick={(e) => openColumn(j, e.currentTarget)}
+                      >
+                        {v.selections?.[f.key] ? <ListFilter /> : <MenuDown />}
+                      </span>
+                      <span
                         className="at-resize"
                         role="separator"
                         aria-orientation="vertical"
@@ -1078,7 +1377,7 @@ export function AdvancedTable<T extends RecordBase>({
                         aria-valuemin={86}
                         aria-valuemax={Math.max(600, Math.round(sizesOut[j]))}
                         aria-valuenow={Math.round(sizesOut[j])}
-                        onDoubleClick={() => h.column.resetSize()}
+                        onDoubleClick={() => resize({ ...sizes, [f.key]: fit(f) })}
                         onKeyDown={(e) => {
                           if (['ArrowLeft', 'ArrowRight'].includes(e.key)) {
                             e.preventDefault()
@@ -1160,10 +1459,12 @@ export function AdvancedTable<T extends RecordBase>({
                 Edit
               </button>
             )}
-            <button onClick={() => exportRows(selectedRows)}>
-              <Download />
-              CSV
-            </button>
+            {source.allowExport !== false && (
+              <button onClick={() => exportRows(selectedRows)}>
+                <Download />
+                CSV
+              </button>
+            )}
             <button aria-label="Clear selection" onClick={() => select(new Map())}>
               <X />
             </button>
@@ -1183,12 +1484,23 @@ export function AdvancedTable<T extends RecordBase>({
               '–' +
               fmt(offset + (virtual ? Math.min(totalInWindow, last + 1) : totalInWindow))
             : '0'}{' '}
-          of <b>{fmt(count)}</b> rows
+          {calculating ? (
+            ' · Calculating totals…'
+          ) : (
+            <>
+              of <b>{fmt(count)}</b> rows
+            </>
+          )}
         </span>
         <span className="at-state">
           {loading || editor.saving ? <LoaderCircle /> : <Check />}
           {editor.saving ? 'Saving' : loading ? 'Loading' : error ? 'Offline' : (info?.ms ?? 0) + ' ms'}
         </span>
+        {selectedStats && (
+          <output className="at-stats" aria-live="polite">
+            {selectedStats}
+          </output>
+        )}
         <div className="at-pages">
           {!virtual ? (
             <label>
@@ -1217,6 +1529,18 @@ export function AdvancedTable<T extends RecordBase>({
           >
             <ChevronLeft />
           </button>
+          {!selectedStats && pages > 1 && (
+            <div className="at-numbers">
+              {Array.from(
+                { length: Math.min(3, pages) },
+                (_, i) => Math.max(0, Math.min(pages - 3, page - 1)) + i,
+              ).map((n) => (
+                <button key={n} aria-current={page === n ? 'page' : undefined} onClick={() => go(n)}>
+                  {n + 1}
+                </button>
+              ))}
+            </div>
+          )}
           <label>
             <input
               aria-label="Go to page"
@@ -1252,6 +1576,161 @@ export function AdvancedTable<T extends RecordBase>({
           </button>
         </div>
       </div>
+      {panel === 'Column' && chosen && (
+        <Dialog title={chosen.label} close={close}>
+          <div className="at-form at-quick">
+            {source.distinct && (
+              <button onClick={() => open('Values')}>
+                <ListChecks />
+                Filter by values
+              </button>
+            )}
+            <button
+              onClick={() => {
+                sort(column, false)
+                close()
+              }}
+            >
+              <ArrowUpDown />
+              Cycle sort
+            </button>
+            <button
+              onClick={() => {
+                resize({ ...sizes, [chosen.key]: fit(chosen) })
+                close()
+              }}
+            >
+              <ArrowLeftRight />
+              Fit to content
+            </button>
+            <button
+              onClick={() => {
+                leaves[column].resetSize()
+                close()
+              }}
+            >
+              <RefreshCw />
+              Reset width
+            </button>
+            {pin(column) ? (
+              <button onClick={() => changePin('')}>
+                <Pin />
+                Unpin
+              </button>
+            ) : (
+              <>
+                <button onClick={() => changePin('left')}>
+                  <Pin />
+                  Pin left
+                </button>
+                <button onClick={() => changePin('right')}>
+                  <Pin />
+                  Pin right
+                </button>
+              </>
+            )}
+            <button
+              disabled={cols.length < 2}
+              onClick={() => {
+                apply({ hidden: [...(v.hidden || []), chosen.key] })
+                close()
+              }}
+            >
+              <EyeOff />
+              Hide column
+            </button>
+            <button onClick={() => open('Format')}>
+              <PaintBucket />
+              Conditional formatting
+            </button>
+          </div>
+        </Dialog>
+      )}
+      {panel === 'History' && workspace?.history && <History close={close} load={workspace.history} />}
+      {panel === 'Tools' && (
+        <Dialog title="Table tools" close={close}>
+          <div className="at-form at-quick">
+            <button
+              onClick={() => {
+                setColumn(
+                  Math.max(
+                    0,
+                    cols.findIndex((f) => f.type === 'number' && f.key !== 'id'),
+                  ),
+                )
+                open('Format')
+              }}
+            >
+              <PaintBucket />
+              Conditional formatting
+            </button>
+            <button
+              onClick={() => {
+                resize({ ...sizes, ...Object.fromEntries(cols.map((f) => [f.key, fit(f)])) })
+                close()
+              }}
+            >
+              <ArrowLeftRight />
+              Fit all columns
+            </button>
+            <button
+              className="at-mobile"
+              onClick={() => {
+                close()
+                fullscreen()
+              }}
+            >
+              <Maximize2 />
+              {fullScreen ? 'Exit fullscreen' : 'Fullscreen'}
+            </button>
+            {workspace?.history && (
+              <button onClick={() => open('History')}>
+                <HistoryIcon />
+                Audit history
+              </button>
+            )}
+            <button className="at-mobile" onClick={() => open('Shortcuts')}>
+              <Keyboard />
+              Keyboard shortcuts
+            </button>
+            <button
+              className="at-mobile"
+              onClick={() => {
+                editor.reset()
+                refresh()
+                close()
+              }}
+            >
+              <RefreshCw />
+              Refresh data
+            </button>
+            <button
+              onClick={() => {
+                view(views[0] || defaultView)
+                close()
+              }}
+            >
+              <RefreshCw />
+              Reset table
+            </button>
+          </div>
+        </Dialog>
+      )}
+      {panel === 'Values' && (
+        <ValuesPanel source={source} field={chosen} base={base} save={saveValues} close={close} />
+      )}
+      {panel === 'Format' && (
+        <RulesPanel
+          fields={fields}
+          rules={v.rules || []}
+          initial={chosen?.key}
+          apply={(rules) => {
+            setV({ ...v, rules })
+            close()
+          }}
+          close={close}
+        />
+      )}
       {panel === 'Bulk edit' && (
         <BulkPanel
           rows={selectedRows}
@@ -1288,25 +1767,47 @@ export function AdvancedTable<T extends RecordBase>({
         <DisplayPanel
           tree={!!childrenOf}
           {...queryPanels}
-          reset={() => view(views.find((x) => x.name === v.name) || views[0] || defaultView)}
+          reset={() =>
+            view([...views, ...saved].find((x) => x.name === v.name) || views[0] || defaultView)
+          }
         />
       )}
       {panel === 'Save view' && (
         <ViewPanel
-          names={saved.map((x) => x.name)}
-          save={(name) => {
+          team={workspace?.share}
+          sharedNames={library.filter((x) => x.mine && x.shared).map((x) => x.view.name)}
+          names={
+            workspace ? library.filter((x) => x.mine).map((x) => x.view.name) : saved.map((x) => x.name)
+          }
+          save={async (name, shared) => {
             if (views.some((x) => x.name === name)) {
               close()
               notify('Choose a different name for this view')
               return
             }
             const next = { ...v, name, sizes }
-            save([...saved.filter((x) => x.name !== name), next])
+            if (workspace) {
+              try {
+                receive(await workspace.save(next, shared))
+              } catch (err) {
+                close()
+                notify((err as Error).message)
+                return
+              }
+            } else save([...saved.filter((x) => x.name !== name), next])
             setV(next)
             close()
           }}
-          remove={(name) => {
-            save(saved.filter((x) => x.name !== name))
+          remove={async (name) => {
+            if (workspace) {
+              try {
+                receive(await workspace.remove(library.find((x) => x.mine && x.view.name === name)!.id))
+              } catch (err) {
+                close()
+                notify((err as Error).message)
+                return
+              }
+            } else save(saved.filter((x) => x.name !== name))
             if (name === v.name) view(views[0] || defaultView)
           }}
           close={close}
@@ -1376,6 +1877,7 @@ export function AdvancedTable<T extends RecordBase>({
               ['Edit a cell', 'Enter or F2'],
               ['Save and advance', 'Tab'],
               ['Cancel', 'Esc'],
+              ['Fill down from top cell', 'Ctrl / ⌘ + D'],
               ['Copy or paste', 'Ctrl / ⌘ + C or V'],
               ['Undo / redo', 'Ctrl / ⌘ + Z / Shift Z'],
               ['Sort by several columns', 'Shift + click'],

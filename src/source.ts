@@ -1,4 +1,4 @@
-import type { RecordBase, Source, Query, Filter, Change, Group, Value } from './types.js'
+import type { HttpOptions, RecordBase, Source, Query, Filter, Change, Group, Value } from './types.js'
 export const get = (row: object, key: string) => (row as Record<string, Value>)[key] ?? ''
 export const flat = (s: unknown) => String(s ?? '').toLocaleLowerCase()
 export function toCSV(rows: object[], fields: string[]) {
@@ -22,20 +22,46 @@ export function downloadCSV(rows: object[], fields: string[]) {
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
-export function httpSource<T extends RecordBase>(base: string): Source<T> {
+export function httpSource<T extends RecordBase>(base: string, options: HttpOptions = {}): Source<T> {
+  const endpoint = () => {
+    const url = new URL(base, location.href)
+    if (url.origin !== location.origin || url.search || url.hash || url.username || url.password)
+      throw Error('Atlas requires a same-origin API path')
+    return url.href.replace(/\/$/, '')
+  }
   async function send(path: string, body: unknown, signal?: AbortSignal) {
-    const r = await fetch(base + path, {
+    const r = await fetch(endpoint() + path, {
       method: 'POST',
+      mode: 'same-origin',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
       signal,
     })
+    if (r.status === 401) options.onUnauthorized?.()
     const data = await r.json()
-    if (!r.ok) throw new Error(data.error || 'Request failed')
+    if (!r.ok)
+      throw Object.assign(Error(data.error || 'Request failed'), {
+        status: r.status,
+        conflict: data.conflict,
+      })
     return data
   }
-  return {
+  const source: Source<T> = {
     query: (q, signal) => send('/query', q, signal),
+    page: options.splitReads ? (q, s) => send('/page', q, s) : undefined,
+    summary: options.splitReads ? (q, s) => send('/summary', q, s) : undefined,
+    distinct: options.distinct
+      ? (q, distinct, term, s) => send('/values', { ...q, distinct, term }, s)
+      : undefined,
+    allowExport: options.allowExport,
+    workspace: options.workspace && {
+      views: () => send('/views', {}),
+      save: (view, shared) => send('/views/save', { view, shared }),
+      remove: (id) => send('/views/remove', { id }),
+      history: options.workspace.audit ? (id) => send('/history', { id }) : undefined,
+      share: options.workspace.share,
+    },
     update: (changes) => send('/edit', { changes }),
     async move(id, target, group, revision) {
       await send('/move', { id, target, group, revision })
@@ -43,7 +69,7 @@ export function httpSource<T extends RecordBase>(base: string): Source<T> {
     exportAll(q, columns) {
       const form = document.createElement('form')
       form.method = 'POST'
-      form.action = base + '/export'
+      form.action = endpoint() + '/export'
       form.target = '_blank'
       const input = document.createElement('input')
       input.type = 'hidden'
@@ -55,8 +81,25 @@ export function httpSource<T extends RecordBase>(base: string): Source<T> {
       form.remove()
     },
   }
+  if (options.allowEdit === false) delete source.update
+  if (options.allowMove === false) delete source.move
+  if (options.allowExport === false) delete source.exportAll
+  else if (options.exportSelection)
+    source.exportRows = (ids, fields) => {
+      const selection = {
+        ids,
+        offset: 0,
+        limit: 100,
+        sort: [],
+        filters: [],
+        logic: 'and' as const,
+        search: '',
+      }
+      return source.exportAll!(selection, fields)
+    }
+  return source
 }
-function match(row: object, { field, op, value }: Filter) {
+export function match(row: object, { field, op, value }: Filter) {
   const val = get(row, field)
   const a = typeof val === 'number' ? val : flat(val),
     b = typeof val === 'number' ? Number(value) : flat(value)
@@ -93,6 +136,9 @@ export function memorySource<T extends RecordBase>(
     const result = rows.filter(
       (r) =>
         (!q.search || Object.values(r).some((v) => flat(v).includes(flat(q.search)))) &&
+        Object.entries(q.selections || {}).every(([key, values]) =>
+          values.includes(String(get(r, key))),
+        ) &&
         (!q.scope || String(get(r, q.scope.field)) === q.scope.value) &&
         (!q.filters.length || q.filters[q.logic === 'or' ? 'some' : 'every']((f) => match(r, f))),
     )
@@ -114,6 +160,17 @@ export function memorySource<T extends RecordBase>(
     rows = next
   }
   return {
+    recalculate: options.recalculate,
+    async distinct(q, field, search) {
+      const values = [
+        ...new Set(
+          filtered(q)
+            .map((row) => String(get(row, field)))
+            .filter((x) => flat(x).includes(flat(search))),
+        ),
+      ].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+      return { values: values.slice(0, 150), more: values.length > 150 }
+    },
     async query(q) {
       const start = performance.now(),
         result = filtered(q)

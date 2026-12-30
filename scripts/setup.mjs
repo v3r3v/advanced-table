@@ -1,3 +1,10 @@
 import { setupSQL } from '../server/seed.mjs'
 import { writeFileSync, readFileSync } from 'node:fs'
-writeFileSync('server/setup.sql', setupSQL() + '\n' + readFileSync('server/order.sql', 'utf-8'))
+writeFileSync(
+  'server/setup.sql',
+  setupSQL() +
+    '\n' +
+    ['order', 'enterprise']
+      .map((name) => readFileSync('server/' + name + '.sql', 'utf-8').trimEnd())
+      .join('\n'),
+)

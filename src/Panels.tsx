@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, type ReactNode } from 'react'
+import React, { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, GripVertical, Plus, Trash2, X } from 'lucide-react'
 import { parseValue } from './edit.js'
 import type { Field, View, Filter, Mode, Style, Change } from './types.js'
@@ -13,6 +13,11 @@ export type Panel =
   | 'Shortcuts'
   | 'Move row'
   | 'Bulk edit'
+  | 'Column'
+  | 'Format'
+  | 'Values'
+  | 'History'
+  | 'Tools'
 export function Dialog({
   title,
   children,
@@ -25,10 +30,42 @@ export function Dialog({
   wide?: boolean
 }) {
   const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current!
+    const trigger = document.activeElement
     el.showModal()
-    return () => el.close()
+    if (
+      !trigger ||
+      !trigger.closest('.atlas') ||
+      trigger.closest('dialog') ||
+      window.innerWidth < 660 ||
+      trigger.getAttribute('role') === 'grid'
+    )
+      return () => el.close()
+    const position = () => {
+      const r = trigger.getBoundingClientRect()
+      const below = r.bottom + 7
+      el.classList.add('at-pop')
+      const h = Math.min(el.scrollHeight + 2, window.innerHeight - 24)
+      const top =
+        below + h < window.innerHeight - 8
+          ? below
+          : r.top > h + 14
+            ? r.top - h - 7
+            : Math.max(8, window.innerHeight - h - 12)
+      el.style.top = top + 'px'
+      el.style.left =
+        Math.max(8, Math.min(window.innerWidth - el.offsetWidth - 8, r.right - el.offsetWidth)) + 'px'
+    }
+    position()
+    const obs = new ResizeObserver(position)
+    obs.observe(el)
+    window.addEventListener('resize', position)
+    return () => {
+      obs.disconnect()
+      window.removeEventListener('resize', position)
+      el.close()
+    }
   }, [])
   return (
     <dialog
@@ -278,62 +315,92 @@ export function ColumnsPanel<T>({ fields, v, apply, close }: Params<T>) {
           value={q}
           onChange={(e) => search(e.target.value)}
         />
-        {order.map((key, i) => {
-          const f = fields.find((f) => f.key === key)
-          if (!f || !f.label.toLowerCase().includes(q.toLowerCase())) return null
+        {(['left', '', 'right'] as const).map((side) => {
+          const list = order.filter(
+            (k) => (pins.left.includes(k) ? 'left' : pins.right.includes(k) ? 'right' : '') === side,
+          )
           return (
-            <div
-              className="at-line at-choices"
-              key={key}
-              draggable
-              onDragStart={() => (drag.current = i)}
-              onDragEnd={() => (drag.current = -1)}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={() => move(drag.current, i)}
-            >
-              <GripVertical size={15} />
-              <label>
-                <input
-                  type="checkbox"
-                  checked={!hidden.includes(key)}
-                  disabled={hidden.length === order.length - 1 && !hidden.includes(key)}
-                  onChange={() =>
-                    hide(hidden.includes(key) ? hidden.filter((k) => k !== key) : [...hidden, key])
-                  }
-                />
-                {f.label}
-              </label>
-              <select
-                aria-label={'Pin ' + f.label}
-                value={pins.left.includes(key) ? 'left' : pins.right.includes(key) ? 'right' : ''}
-                onChange={(e) => {
-                  const side = e.target.value
-                  pin({
-                    left: order.filter((k) => (k === key ? side === 'left' : pins.left.includes(k))),
-                    right: order.filter((k) => (k === key ? side === 'right' : pins.right.includes(k))),
-                  })
-                }}
-              >
-                <option value="">Unpinned</option>
-                <option value="left">Pin left</option>
-                <option value="right">Pin right</option>
-              </select>
-              <button
-                className="at-icon"
-                aria-label={'Move ' + f.label + ' up'}
-                disabled={!i}
-                onClick={() => move(i, i - 1)}
-              >
-                <ArrowUp />
-              </button>
-              <button
-                className="at-icon"
-                aria-label={'Move ' + f.label + ' down'}
-                disabled={i === order.length - 1}
-                onClick={() => move(i, i + 1)}
-              >
-                <ArrowDown />
-              </button>
+            <div key={side} className="at-column-section">
+              <strong>
+                {side ? 'Pinned ' + side : 'Scrollable'} · {list.length}
+              </strong>
+              {list.map((key, position) => {
+                const i = order.indexOf(key)
+                const f = fields.find((f) => f.key === key)
+                if (!f || !f.label.toLowerCase().includes(q.toLowerCase())) return null
+                return (
+                  <div
+                    className="at-line at-choices"
+                    key={key}
+                    draggable
+                    onDragStart={() => (drag.current = i)}
+                    onDragEnd={() => (drag.current = -1)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault()
+                      const k = order[drag.current]
+                      if (!k) return
+                      move(drag.current, i)
+                      pin({
+                        left: order.filter((id) =>
+                          id === k ? side === 'left' : pins.left.includes(id),
+                        ),
+                        right: order.filter((id) =>
+                          id === k ? side === 'right' : pins.right.includes(id),
+                        ),
+                      })
+                    }}
+                  >
+                    <GripVertical size={15} />
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={!hidden.includes(key)}
+                        disabled={hidden.length === order.length - 1 && !hidden.includes(key)}
+                        onChange={() =>
+                          hide(hidden.includes(key) ? hidden.filter((k) => k !== key) : [...hidden, key])
+                        }
+                      />
+                      {f.label}
+                    </label>
+                    <select
+                      aria-label={'Pin ' + f.label}
+                      value={pins.left.includes(key) ? 'left' : pins.right.includes(key) ? 'right' : ''}
+                      onChange={(e) => {
+                        const side = e.target.value
+                        pin({
+                          left: order.filter((k) =>
+                            k === key ? side === 'left' : pins.left.includes(k),
+                          ),
+                          right: order.filter((k) =>
+                            k === key ? side === 'right' : pins.right.includes(k),
+                          ),
+                        })
+                      }}
+                    >
+                      <option value="">Unpinned</option>
+                      <option value="left">Pin left</option>
+                      <option value="right">Pin right</option>
+                    </select>
+                    <button
+                      className="at-icon"
+                      aria-label={'Move ' + f.label + ' up'}
+                      disabled={!position}
+                      onClick={() => move(i, order.indexOf(list[position - 1]))}
+                    >
+                      <ArrowUp />
+                    </button>
+                    <button
+                      className="at-icon"
+                      aria-label={'Move ' + f.label + ' down'}
+                      disabled={position === list.length - 1}
+                      onClick={() => move(i, order.indexOf(list[position + 1]))}
+                    >
+                      <ArrowDown />
+                    </button>
+                  </div>
+                )
+              })}
             </div>
           )
         })}
@@ -458,22 +525,31 @@ export function DisplayPanel({
 }
 export function ViewPanel({
   names,
+  team,
+  sharedNames,
   save,
   remove,
   close,
 }: {
   names: string[]
-  save: (s: string) => void
+  team?: boolean
+  sharedNames: string[]
+  save: (s: string, shared: boolean) => void
   remove: (s: string) => void
   close: () => void
 }) {
   const [name, set] = useState('')
+  const [share, publish] = useState(false)
+  const [saving, pending] = useState(false)
   return (
     <Dialog title="Save view" close={close}>
       <form
         onSubmit={(e) => {
           e.preventDefault()
-          if (name.trim()) save(name.trim())
+          if (name.trim() && !saving) {
+            pending(true)
+            save(name.trim(), share)
+          }
         }}
       >
         <div className="at-form">
@@ -484,14 +560,30 @@ export function ViewPanel({
               required
               maxLength={40}
               value={name}
-              onChange={(e) => set(e.target.value)}
+              onChange={(e) => {
+                set(e.target.value)
+                publish(sharedNames.includes(e.target.value.trim()))
+              }}
               placeholder="e.g. Open orders"
             />
           </label>
-          <p>Save filters, sorting, grouping, and column preferences in this browser.</p>
+          <p>
+            {team === undefined
+              ? 'Save this layout and its filters for this session.'
+              : 'Save this layout, filters and formatting on your server.'}
+          </p>
+          {team && (
+            <label className="at-line">
+              <input type="checkbox" checked={share} onChange={(e) => publish(e.target.checked)} />
+              Share with my team
+            </label>
+          )}
           {names.map((x) => (
             <div key={x} className="at-line">
-              <b>{x}</b>
+              <b>
+                {x}
+                {sharedNames.includes(x) ? ' · Shared' : ''}
+              </b>
               <button
                 type="button"
                 className="at-icon"
@@ -507,8 +599,8 @@ export function ViewPanel({
           <button type="button" onClick={close}>
             Cancel
           </button>
-          <button className="at-primary" disabled={!name.trim()}>
-            {names.includes(name.trim()) ? 'Update view' : 'Save view'}
+          <button className="at-primary" disabled={saving || !name.trim()}>
+            {saving ? 'Saving…' : names.includes(name.trim()) ? 'Update view' : 'Save view'}
           </button>
         </footer>
       </form>

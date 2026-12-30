@@ -18,7 +18,7 @@ import {
   Hexagon,
   Cloud,
 } from 'lucide-react'
-import { httpSource, memorySource, type Field, type View } from '../src/index'
+import { memorySource, type Field, type View } from '../src/index'
 export interface Order {
   id: number
   revision: number
@@ -224,11 +224,10 @@ export const views: View[] = [
   },
   { name: 'By destination', group: 'region', pinned },
 ]
-export const remote = httpSource<Order>('/api')
 export function example(tree = false) {
   const make = (i: number): Order => {
     const quantity = ((i * 11) % 40) + 1,
-      price = ((i * 1273) % 52789) / 100 + 12
+      price = (((i * 1273) % 52789) + 1200) / 100
     return {
       id: i,
       revision: 0,
@@ -239,7 +238,7 @@ export function example(tree = false) {
       product: ['Desk lamp', 'Task chair', 'Office rug', 'Studio desk', 'Filing cabinet'][i % 5],
       quantity,
       price,
-      amount: price * quantity,
+      amount: Number((price * quantity).toFixed(2)),
       owner: ['Amir Khan', 'Zoe Patel', 'Mia Santos'][i % 3],
       notes: '',
     }
@@ -252,7 +251,7 @@ export function example(tree = false) {
     }))
   const source = memorySource(data, {
     sum: ['amount', 'quantity'],
-    recalculate: (r) => ({ ...r, amount: r.price * r.quantity }),
+    recalculate: (r) => ({ ...r, amount: Number((r.price * r.quantity).toFixed(2)) }),
   })
   if (tree) {
     delete source.update

@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { RecordBase, Source, Result, Query } from './types.js'
 
-// Hold only the current window and a few recently visited blocks.
-// A new query gets a fresh cache, even when an adapter ignores cancellation.
+// Absolute offsets let page navigation and virtual scrolling reuse the same bounded window.
+// Changing an adapter, filter or edit version creates an isolated generation.
 export function useWindow<T extends RecordBase>(
   source: Source<T>,
   base: Query,
@@ -11,68 +11,113 @@ export function useWindow<T extends RecordBase>(
   end: number,
   onQuery?: (q: Query) => void,
 ) {
-  const [info, setInfo] = useState<Result<T>>()
-  const [error, fail] = useState('')
-  const [loading, load] = useState(true)
-  const [, redraw] = useState(0)
-  const store = useRef(new Map<number, T[]>())
-  const pending = useRef(new Map<number, AbortController>())
   const callback = useRef(onQuery)
   callback.current = onQuery
-  const first = Math.floor(start / base.limit),
-    last = Math.floor(end / base.limit)
+  const split = !!(source.page && source.summary)
+  const signature = JSON.stringify({ ...base, offset: undefined })
+  type Summary = Pick<Result<T>, 'total' | 'groups' | 'totals'>
+  const cache = useMemo(
+    () => ({
+      rows: new Map<number, Result<T>>(),
+      pending: new Map<number, AbortController>(),
+      errors: new Map<number, string>(),
+      summary: undefined as Summary | undefined,
+      summaryError: '',
+    }),
+    [source, version, signature],
+  )
+  const [tick, render] = useState(0)
+  const limit = base.limit
+  const first = base.offset + Math.floor(start / limit) * limit
+  const last = base.offset + Math.floor(end / limit) * limit
+  const update = () => render((x) => x + 1)
   useEffect(() => {
-    const cache = (store.current = new Map<number, T[]>())
-    const running = (pending.current = new Map<number, AbortController>())
-    fail('')
-    load(true)
-    return () => {
-      running.forEach((c) => c.abort())
-      running.clear()
-      cache.clear()
-    }
-  }, [source, base, version])
-  useEffect(() => {
-    const cache = store.current,
-      running = pending.current
-    for (const [page, c] of running)
-      if (page < first || page > last) {
-        c.abort()
-        running.delete(page)
-      }
-    for (let page = first; page <= last; page++) {
-      if (cache.has(page) || running.has(page)) continue
-      const controller = new AbortController()
-      const signal = controller.signal
-      const q = { ...base, offset: base.offset + page * base.limit }
-      running.set(page, controller)
-      load(true)
-      fail('')
-      callback.current?.(q)
+    const controller = new AbortController()
+    const { signal } = controller
+    if (split)
       Promise.resolve()
-        .then(() => source.query(q, signal))
-        .then((response) => {
-          if (signal.aborted) return
-          cache.set(page, response.rows)
-          if (cache.size > 6) {
-            const stale = [...cache.keys()].find((i) => i < first || i > last)
-            if (stale !== undefined) cache.delete(stale)
+        .then(() => source.summary!({ ...base, offset: 0 }, signal))
+        .then((result) => {
+          if (!signal.aborted) {
+            cache.summary = result
+            update()
           }
-          setInfo(response)
         })
         .catch((err) => {
-          if (!signal.aborted) fail(err.message || 'Could not load rows')
+          if (!signal.aborted) {
+            cache.summaryError = err.message || 'Could not load totals'
+            update()
+          }
+        })
+    return () => {
+      controller.abort()
+      for (const c of cache.pending.values()) c.abort()
+      cache.pending.clear()
+    }
+  }, [cache])
+  const visible = useRef({ first, last })
+  visible.current = { first, last }
+  useEffect(() => {
+    const { rows, pending, errors } = cache
+    for (const [i, c] of pending)
+      if (i < first - limit || i > last + limit) {
+        c.abort()
+        pending.delete(i)
+      }
+    function read(offset: number) {
+      if (rows.has(offset) || pending.has(offset)) return
+      const controller = new AbortController()
+      const { signal } = controller
+      const prev = rows.get(offset - limit)
+      const q: Query = { ...base, offset }
+      if (split && prev?.cursor && prev.rows.length === limit) q.after = prev.cursor
+      pending.set(offset, controller)
+      errors.delete(offset)
+      callback.current?.(q)
+      Promise.resolve()
+        .then(() => (split ? source.page!(q, signal) : source.query(q, signal)))
+        .then((result) => {
+          if (signal.aborted) return
+          rows.set(offset, result)
+          const current = visible.current
+          while (rows.size > 6) {
+            const old = [...rows.keys()].find((i) => i < current.first || i > current.last + limit)
+            if (old === undefined) break
+            rows.delete(old)
+          }
+        })
+        .catch((err) => {
+          if (!signal.aborted) errors.set(offset, err.message || 'Could not load rows')
         })
         .finally(() => {
           if (!signal.aborted) {
-            running.delete(page)
-            load(running.size > 0)
-            redraw((x) => x + 1)
+            pending.delete(offset)
+            update()
           }
         })
     }
-    load(running.size > 0)
-  }, [source, base, version, first, last])
-  const row = (i: number) => store.current.get(Math.floor(i / base.limit))?.[i % base.limit]
-  return { info, row, error, loading }
+    for (let i = first; i <= last; i += limit) if (!errors.has(i)) read(i)
+    // Only one adjacent block, and only for adapters that opt into fast page requests.
+    if (
+      split &&
+      rows.get(last)?.rows.length === limit &&
+      last + limit < (cache.summary?.total ?? Infinity) &&
+      !errors.has(last + limit)
+    )
+      read(last + limit)
+  }, [cache, first, last, tick])
+  const response = cache.rows.get(first)
+  const info = useMemo(
+    () => (response && cache.summary ? { ...response, ...cache.summary } : response),
+    [response, cache.summary],
+  )
+  let error = cache.summaryError
+  const calculating = split && !cache.summary && !error
+  let loading = calculating
+  for (let i = first; i <= last; i += limit) {
+    error = error || cache.errors.get(i) || ''
+    if (!cache.rows.has(i)) loading = true
+  }
+  const row = (i: number) => cache.rows.get(base.offset + Math.floor(i / limit) * limit)?.rows[i % limit]
+  return { info, row, error, calculating, loading: loading && !error }
 }

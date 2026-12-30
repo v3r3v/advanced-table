@@ -25,6 +25,7 @@ export function useEditor<T extends RecordBase>(
   notify: (s: string) => void,
 ) {
   const [saving, setSaving] = useState(false)
+  const [optimistic, preview] = useState(new Map<RecordBase['id'], Change['patch']>())
   const locked = useRef(false)
   const undo = useRef<Entry[]>([]),
     redo = useRef<Entry[]>([])
@@ -40,6 +41,7 @@ export function useEditor<T extends RecordBase>(
     try {
       locked.current = true
       setSaving(true)
+      preview(new Map(changes.map((c) => [c.id, c.patch])))
       const results = await source.update(
         changes.map((c) => ({
           ...c,
@@ -72,10 +74,15 @@ export function useEditor<T extends RecordBase>(
       )
       return true
     } catch (e) {
+      if ((e as { status?: number }).status === 409) {
+        reset()
+        refresh()
+      }
       notify((e as Error).message)
       return false
     } finally {
       locked.current = false
+      preview(new Map())
       setSaving(false)
     }
   }
@@ -97,6 +104,12 @@ export function useEditor<T extends RecordBase>(
     return run({ forward, inverse }, 'edit')
   }
   return {
+    overlay(row: T | undefined) {
+      const patch = row && optimistic.get(row.id)
+      if (!patch || !row) return row
+      const next = { ...row, ...patch }
+      return source.recalculate?.(next) ?? next
+    },
     apply,
     reset,
     saving,

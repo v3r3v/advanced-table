@@ -105,5 +105,64 @@ test('the API rejects unknown keys, bad limits and invalid writes', () => {
 })
 test('checked-in database setup matches the generator', () => {
   const read = (p) => readFileSync(p, 'utf8').replaceAll('\r\n', '\n').trimEnd()
-  assert.equal(read('server/setup.sql'), setupSQL() + '\n' + read('server/order.sql'))
+  assert.equal(
+    read('server/setup.sql'),
+    setupSQL() + '\n' + read('server/order.sql') + '\n' + read('server/enterprise.sql'),
+  )
+})
+test('value filtering and distinct search cover the whole dataset', async () => {
+  const s = source()
+  const selected = { ...query, selections: { region: ['North'] } }
+  assert.equal((await s.query(selected)).total, 2)
+  assert.deepEqual(await s.distinct(selected, 'units', '', new AbortController().signal), {
+    values: ['1', '3'],
+    more: false,
+  })
+})
+test('numeric fill repeats patterns and rejects edits outside the loaded range', async () => {
+  const { fillRows, rangeStats, toneFor } = await import('../dist/Sheet.js')
+  const fields = [{ key: 'units', label: 'Units', editable: true, type: 'number' }]
+  const bounds = { top: 0, bottom: 1, left: 0, right: 0 }
+  assert.equal(fillRows(bounds, 2, fields, (i) => rows[i])[0].patch.units, 1)
+  assert.throws(() => fillRows(bounds, 3, fields, (i) => rows[i]), /loaded/)
+  assert.match(
+    rangeStats(bounds, fields, (i) => rows[i]),
+    /Sum 3.*Avg 1.5/,
+  )
+  assert.equal(
+    toneFor(rows[0], 'units', [{ field: 'units', op: 'gte', value: '1', tone: 'mint' }]),
+    'mint',
+  )
+})
+test('only permitted columns participate in prefix and full text search', async () => {
+  const { identity } = await import('../server/policy.mjs')
+  const viewer = identity('a', 'viewer', 'Sales', 'Japan')
+  const text = plan({ search: 'Blue*' }, viewer, { fullText: true })
+  assert.match(text.page, /CONTAINS/)
+  assert.deepEqual(text.args, ['Japan', '"Blue*"'])
+  assert.doesNotMatch(text.page, /owner|notes|price|amount/)
+  const fallback = plan({ search: 'Blue*' }, viewer, { fullText: false })
+  assert.match(fallback.page, /LIKE/)
+  assert.deepEqual(fallback.args, ['Japan', 'Blue%'])
+  assert.throws(() => plan({ selections: { owner: ['name'] } }, viewer))
+  assert.throws(() => plan({}, viewer, { exportIds: [0] }))
+  assert.match(plan({}, viewer, { exportIds: [1, 2] }).base, /OPENJSON/)
+})
+test('unsupported criteria and malformed batch items fail validation', () => {
+  assert.throws(
+    () => validateChanges([null]),
+    (e) => e.status === 400,
+  )
+  assert.throws(
+    () => plan({ filters: [null] }),
+    (e) => e.status === 400,
+  )
+  assert.throws(
+    () => plan({ sort: [null] }),
+    (e) => e.status === 400,
+  )
+  assert.throws(
+    () => plan({ selections: { customer: Array(501).fill('a') } }),
+    (e) => e.status === 400,
+  )
 })

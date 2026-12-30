@@ -26,7 +26,9 @@ const snippets = {
   'HTTP API': `import { httpSource, type Source } from '@v3r3v/advanced-table'
 
 // Replace inventory in the local example with this adapter.
-const inventory = httpSource<Item>('/api')
+const inventory = httpSource<Item>('/api', {
+  splitReads: true, distinct: true, exportSelection: true,
+})
 
 // Expose just query for a read-only table.
 const report: Source<Item> = { query: inventory.query }`,
@@ -96,16 +98,8 @@ export function Docs() {
       <section>
         <h2>Add a table to a React app</h2>
         <p>
-          Install the library from the{' '}
-          <a
-            href="https://github.com/v3r3v/advanced-table#reuse-the-component"
-            target="_blank"
-            rel="noreferrer"
-          >
-            repository
-          </a>
-          . Import its stylesheet once and keep the source stable across renders. Each row needs a unique
-          ID and a numeric revision.
+          Install the library from the <strong>repository</strong>. Import its stylesheet once and keep
+          the source stable across renders. Each row needs a unique ID and a numeric revision.
         </p>
         <div className="doc-tabs">
           {(Object.keys(snippets) as (keyof typeof snippets)[]).map((key) => (
@@ -138,13 +132,23 @@ export function Docs() {
           between 100,000-row sections. Pages and Spreadsheet let you group, expand and reorder rows.
         </p>
         <p>
-          Filters, sorting and totals run on the server for SQL data. Group counts cover all matches.
-          Choose <b>View group</b> to page through a single group. Use <b>Export → All matching rows</b>{' '}
-          to stream the visible columns for every match.
+          Rows load first while SQL Server calculates totals. Search by order ID, use a prefix such as{' '}
+          <code>Pine*</code> or enter ordinary text for substring matches. Group counts cover all
+          matches. Choose <b>View group</b> to page through a single group. Use{' '}
+          <b>Export → All matching rows</b> to stream the visible columns for every match.
         </p>
       </section>
       <section>
         <h2>Editing and analysis</h2>
+        <p>
+          Right-click a column header for <b>Filter by values</b>, auto-fit and pinning. Use{' '}
+          <b>Table tools → Conditional formatting</b> to color matching cells. Save the rules with your
+          view using the plus button above the search field.
+        </p>
+        <p>
+          Extend a range with Shift and the arrow keys to see selection statistics. Drag its green corner
+          to repeat values or press <kbd>Ctrl</kbd> + <kbd>D</kbd> to fill down from the first row.
+        </p>
         <p>
           Double-click a cell or press <kbd>F2</kbd>. Press <kbd>Enter</kbd> to commit or <kbd>Esc</kbd>{' '}
           to cancel. Drag across cells to copy, or paste up to 500 tab-separated rows into editable
@@ -159,14 +163,22 @@ export function Docs() {
       <section>
         <h2>Data source reference</h2>
         <p>
-          Implement only the methods your app supports. The bundled HTTP adapter calls these four
-          endpoints on the same origin.
+          Implement only the methods your app supports. The HTTP adapter uses the same origin for data,
+          edits and optional workspace features.
         </p>
         <dl>
           {[
             [
               'POST /query',
               'Send offset, limit, search, filters, logic, sort and optional group or scope. Return rows, total, totals and any groups. Forward the abort signal to your fetch call.',
+            ],
+            [
+              'POST /page and /summary',
+              'Enable splitReads to render rows before totals. Return a cursor for sequential pages when available.',
+            ],
+            [
+              'POST /values',
+              'Enable distinct to search a column across filtered rows. Return values and a more flag.',
             ],
             [
               'POST /edit',
@@ -190,8 +202,9 @@ export function Docs() {
           ))}
         </dl>
         <p>
-          The local server runs as your Windows account. Add authentication, permissions and audit
-          logging before connecting shared business data.
+          This playground uses synthetic data and Windows authentication to SQL Server. The self-hosted
+          server adds sign-in, roles, regional access, team views and audit history. Follow the
+          self-hosting guide in the repository before deployment.
         </p>
       </section>
     </article>

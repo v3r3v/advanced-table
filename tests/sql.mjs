@@ -11,6 +11,19 @@ try {
   const last = await read({ offset: 999900, limit: 100 })
   assert.equal(last.rows.length, 100)
   console.log('First/last 100 of 1M, ms', start.ms, last.ms)
+  const picked = await read({ distinct: 'status', term: 'Pend' }, undefined, undefined, 'values')
+  assert.deepEqual(picked.values, ['Pending'])
+  const q = {
+    sort: [{ id: 'quantity', desc: true }],
+    selections: { status: ['Pending', 'Delivered'] },
+    limit: 100,
+  }
+  const block = await read(q, undefined, undefined, 'page')
+  const next = await read({ ...q, after: block.cursor, offset: 100 }, undefined, undefined, 'page')
+  assert.deepEqual(next.rows, (await read({ ...q, offset: 100 }, undefined, undefined, 'page')).rows)
+  assert.ok(next.rows.every((row) => q.selections.status.includes(row.status)))
+  assert.equal(new Set([...block.rows, ...next.rows].map((r) => r.id)).size, 200)
+  console.log('Distinct values, multi-select and cursor pagination OK')
   const filter = await read({
     search: 'Pine & Field',
     filters: [{ field: 'quantity', op: 'gte', value: '10' }],
@@ -37,6 +50,17 @@ try {
   assert.equal((await one(a.id)).notes, 'Transaction test')
   await write([change(out, a.notes)])
   console.log('Optimistic concurrency, atomic rollback, write and restoration OK')
+  const originals = (await read({ offset: 910000, limit: 500 }, undefined, undefined, 'page')).rows
+  const batch = await write(originals.map((row) => change(row, 'Batch verification ' + row.id)))
+  try {
+    assert.equal(batch.length, 500)
+    assert.equal((await one(originals.at(-1).id)).notes, 'Batch verification ' + originals.at(-1).id)
+  } finally {
+    const previous = new Map(originals.map((row) => [row.id, row.notes]))
+    await write(batch.map((row) => change(row, previous.get(row.id))))
+  }
+  assert.equal((await one(originals.at(-1).id)).notes, originals.at(-1).notes)
+  console.log('500 edits in one batch and restoration OK')
   const test = await one(957113)
   const target = await one(957114)
   const seq = async () =>

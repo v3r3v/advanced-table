@@ -18,10 +18,13 @@
   },
   "scripts": {
     "dev": "node server/dev.mjs",
+    "start": "node server/serve.mjs",
+    "user": "node scripts/user.mjs",
     "build": "tsc --noEmit && npm run library && vite build --outDir site",
     "library": "tsc -p tsconfig.lib.json && node scripts/css.mjs",
     "test": "npm run library && node --test tests/*.test.mjs",
-    "check": "node tests/browser.mjs && node tests/columns.mjs && node tests/export.mjs",
+    "check": "node tests/browser.mjs && node tests/columns.mjs && node tests/export.mjs && node tests/sheet.mjs",
+    "test:enterprise": "node tests/enterprise.mjs",
     "prepare": "npm run library",
     "test:sql": "node tests/sql.mjs"
   },
