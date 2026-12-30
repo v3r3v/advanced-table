@@ -31,6 +31,7 @@ import {
   Pin,
   Rows3,
 } from 'lucide-react'
+import { useColumnGestures } from './columns.js'
 import { useWindow } from './window.js'
 import { get, downloadCSV } from './source.js'
 import { useEditor, parseValue } from './edit.js'
@@ -103,7 +104,6 @@ export function AdvancedTable<T extends RecordBase>({
   const [left, scrollX] = useState(0)
   const frame = useRef<HTMLDivElement>(null)
   const dragRow = useRef<T | undefined>(undefined)
-  const dragCol = useRef('')
   const [hover, setHover] = useState('')
   const [exporting, exportingNow] = useState(false)
   const dragging = useRef(false)
@@ -240,7 +240,7 @@ export function AdvancedTable<T extends RecordBase>({
         accessorFn: (r: T) => get(r, f.key),
         size: f.width || 155,
         minSize: 86,
-        maxSize: 600,
+        maxSize: 4096,
       })),
     [fields],
   )
@@ -250,7 +250,6 @@ export function AdvancedTable<T extends RecordBase>({
     columns: defs,
     getRowId: (r) => String(r.id),
     getCoreRowModel: getCoreRowModel(),
-    columnResizeMode: 'onChange',
     enableMultiSort: true,
     manualPagination: true,
     manualSorting: true,
@@ -292,12 +291,6 @@ export function AdvancedTable<T extends RecordBase>({
   const full = starts[leaves.length]
   const pinTotal = leaves.reduce((s, c, i) => s + (c.getIsPinned() ? sizesOut[i] : 0), tools)
   const pin = (j: number) => (pinTotal > width - 180 ? false : leaves[j].getIsPinned())
-  const visible = cols
-    .map((_, j) => j)
-    .filter(
-      (j) =>
-        leaves.length < 22 || pin(j) || (starts[j + 1] > left - 240 && starts[j] < left + width + 240),
-    )
   function cellStyle(j: number): React.CSSProperties {
     const side = pin(j)
     return {
@@ -322,19 +315,42 @@ export function AdvancedTable<T extends RecordBase>({
   }
   function reorder(from: string, to: string) {
     if (!from || from === to || !order.includes(from)) return
-    const next = order.slice()
-    const idx = order.indexOf(to)
-    next.splice(order.indexOf(from), 1)
-    next.splice(idx, 0, from)
+    const painted = cols.map((c) => c.key as string)
+    const idx = painted.indexOf(to)
+    if (idx < 0 || !painted.includes(from)) return
+    painted.splice(painted.indexOf(from), 1)
+    painted.splice(idx, 0, from)
+    let i = 0
+    const next = order.map((k) => (v.hidden?.includes(k) ? k : painted[i++]))
     const side = pins.left.includes(to) ? 'left' : pins.right.includes(to) ? 'right' : ''
     const pinned = {
       left: next.filter((k) => (k === from ? side === 'left' : pins.left.includes(k))),
       right: next.filter((k) => (k === from ? side === 'right' : pins.right.includes(k))),
     }
-    setV({ ...v, order: next, pinned })
+    setV({ ...v, order: next, pinned: narrow ? v.pinned : pinned })
+    editing(undefined)
     mark(undefined)
     extend(undefined)
   }
+  const gestures = useColumnGestures({
+    grid,
+    keys: cols.map((f) => f.key),
+    widths: sizesOut,
+    starts,
+    pins: cols.map((_, j) => pin(j)),
+    width,
+    onSize: (next) => resize({ ...sizes, ...Object.fromEntries(cols.map((f, j) => [f.key, next[j]])) }),
+    onMove: reorder,
+  })
+  const visible = cols
+    .map((_, j) => j)
+    .filter(
+      (j) =>
+        leaves.length < 22 ||
+        gestures.activeIndex.current === j ||
+        pin(j) ||
+        (starts[j + 1] > left - 240 && starts[j] < left + width + 240),
+    )
   const pageRows = virtual
     ? []
     : Array.from({ length: limit }, (_, i) => row(i)).filter((r): r is T => !!r)
@@ -357,6 +373,25 @@ export function AdvancedTable<T extends RecordBase>({
       }
     } else pageRows.forEach((r) => add(r))
   }
+  // Paging still selects and exports the entire page. Limit the rendered rows
+  // on large pages independently from the remote block cache.
+  const windowPage = !virtual && (totalInWindow > 50 || lines.length > 50)
+  const pager = useVirtualizer({
+    count: windowPage ? lines.length : 0,
+    getScrollElement: () => frame.current,
+    enabled: windowPage,
+    getItemKey: (i) => {
+      const item = lines[i]
+      if (item.group) return 'group-' + item.group.key
+      return (item.detail ? 'detail-' : 'row-') + item.row!.id
+    },
+    estimateSize: (i) => (lines[i]?.detail ? 120 : lines[i]?.group ? 48 : height),
+    indexAttribute: 'data-line',
+    overscan: 8,
+    scrollPaddingStart: v.bands ? 78 : 44,
+    scrollPaddingEnd: 44,
+  })
+  const pageItems = pager.getVirtualItems()
   const getRow = (i: number) => (virtual ? row(i) : displayed[i])
   const length = virtual ? totalInWindow : displayed.length
   const loaded = virtual ? slots.map((x) => row(x.index)).filter((r): r is T => !!r) : displayed
@@ -412,6 +447,10 @@ export function AdvancedTable<T extends RecordBase>({
     grid.current?.focus({ preventScroll: true })
     if (scroll) {
       if (virtual) virtualizer.scrollToIndex(p.i, { align: 'auto' })
+      if (windowPage) {
+        const idx = lines.findIndex((l) => l.i === p.i && !l.detail)
+        if (idx >= 0) pager.scrollToIndex(idx, { align: 'auto' })
+      }
       const el = frame.current
       if (el) {
         const x = starts[p.j],
@@ -668,11 +707,13 @@ export function AdvancedTable<T extends RecordBase>({
       setHover(value)
     }
   }
-  function line({ row: r, i, level, detail: details, group: g }: Line<T>) {
+  function line({ row: r, i, level, detail: details, group: g }: Line<T>, lineIndex?: number) {
+    const measured = windowPage ? { 'data-line': lineIndex, ref: pager.measureElement } : {}
     if (g)
       return (
         <div
           role="row"
+          {...measured}
           key={'g-' + g.key}
           className={'at-group' + (hover === 'g' + g.key ? ' at-target' : '')}
           style={{ width: full }}
@@ -712,7 +753,7 @@ export function AdvancedTable<T extends RecordBase>({
     if (!r) return <div key={'load' + i} className="at-skeleton" style={{ height, width: full }} />
     if (details)
       return (
-        <div role="row" key={'d' + r.id} className="at-detail" style={{ width: full }}>
+        <div role="row" {...measured} key={'d' + r.id} className="at-detail" style={{ width: full }}>
           <div role="gridcell" style={{ width }}>
             {detail?.(r)}
           </div>
@@ -727,6 +768,7 @@ export function AdvancedTable<T extends RecordBase>({
         aria-selected={checked}
         key={r.id}
         data-index={i}
+        data-odd={i % 2 === 1 || undefined}
         className={
           'at-line-row' + (hover === 'r' + r.id ? ' at-target' : '') + (checked ? ' at-selected' : '')
         }
@@ -1014,23 +1056,12 @@ export function AdvancedTable<T extends RecordBase>({
                       key={f.key}
                       className={cellClass(j)}
                       style={cellStyle(j)}
-                      onDragOver={(e) => {
-                        if (dragCol.current) e.preventDefault()
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault()
-                        reorder(dragCol.current, f.key)
-                        dragCol.current = ''
-                      }}
                     >
                       <button
-                        draggable
-                        onDragStart={(e) => {
-                          dragCol.current = f.key
-                          e.dataTransfer.setData('text/plain', f.key)
+                        onPointerDown={(e) => gestures.begin(e, j, 'move')}
+                        onClick={(e) => {
+                          if (gestures.sortClick(e.detail)) sort(j, e.shiftKey)
                         }}
-                        onDragEnd={() => (dragCol.current = '')}
-                        onClick={(e) => sort(j, e.shiftKey)}
                         title={'Sort by ' + f.label + '. Shift-click to add a sort. Drag to reorder.'}
                       >
                         {sheet && <small>{columnLetters(j)}</small>}
@@ -1044,22 +1075,17 @@ export function AdvancedTable<T extends RecordBase>({
                         aria-orientation="vertical"
                         aria-label={'Resize ' + f.label}
                         tabIndex={0}
+                        aria-valuemin={86}
+                        aria-valuemax={Math.max(600, Math.round(sizesOut[j]))}
                         aria-valuenow={Math.round(sizesOut[j])}
                         onDoubleClick={() => h.column.resetSize()}
                         onKeyDown={(e) => {
                           if (['ArrowLeft', 'ArrowRight'].includes(e.key)) {
                             e.preventDefault()
-                            resize({
-                              ...sizes,
-                              [f.key]: Math.min(
-                                600,
-                                Math.max(86, h.column.getSize() + (e.key === 'ArrowLeft' ? -14 : 14)),
-                              ),
-                            })
+                            gestures.nudge(j, e.key === 'ArrowLeft' ? -14 : 14)
                           }
                         }}
-                        onMouseDown={h.getResizeHandler()}
-                        onTouchStart={h.getResizeHandler()}
+                        onPointerDown={(e) => gestures.begin(e, j, 'size')}
                       />
                     </div>
                   )
@@ -1068,8 +1094,16 @@ export function AdvancedTable<T extends RecordBase>({
             </div>
             {virtual ? (
               <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
-                <div style={{ position: 'absolute', top: slots[0]?.start || 0, left: 0 }}>
+                <div style={{ position: 'absolute', top: slots[0]?.start || 0, left: 0, width: '100%' }}>
                   {slots.map((s) => line({ i: s.index, row: row(s.index) }))}
+                </div>
+              </div>
+            ) : windowPage ? (
+              <div style={{ height: pager.getTotalSize(), position: 'relative' }}>
+                <div
+                  style={{ position: 'absolute', top: pageItems[0]?.start || 0, left: 0, width: '100%' }}
+                >
+                  {pageItems.map((item) => line(lines[item.index], item.index))}
                 </div>
               </div>
             ) : (

@@ -722,7 +722,7 @@
   grid-template-columns: 1fr 1fr 1.3fr auto;
   gap: 6px;
 }
-.atlas[data-style='Striped'] .at-line-row:nth-child(odd) {
+.atlas[data-style='Striped'] .at-line-row[data-odd] {
   --row: color-mix(in srgb, var(--at-bg) 40%, var(--at-soft));
 }
 .atlas[data-style='Bordered'] .at-cell {
@@ -905,4 +905,87 @@
 }
 .at-tabs:focus-within {
   scrollbar-width: thin;
+}
+.at-cols .at-cell button {
+  cursor: grab;
+  touch-action: pan-y;
+}
+.at-cols .at-pin-right .at-resize {
+  left: 0;
+  right: auto;
+}
+.at-cols .at-cell:has(+ .at-pin-right):not(.at-pin-right) .at-resize {
+  right: 0;
+}
+.at-sizing,
+.at-sizing * {
+  cursor: col-resize !important;
+}
+.at-cols .at-cell:has(.at-sizing-active) {
+  z-index: 9;
+}
+.at-resize.at-sizing-active:after {
+  width: 2px;
+  height: 100%;
+  top: 0;
+  background: var(--at-accent);
+}
+.at-resize.at-sizing-active:before {
+  content: '';
+  position: absolute;
+  left: calc(50% - 0.5px);
+  top: 100%;
+  height: var(--at-guide-height);
+  pointer-events: none;
+  width: 1px;
+  background: var(--at-accent);
+  opacity: 0.55;
+}
+.at-size-label {
+  position: absolute;
+  top: calc(100% + 5px);
+  right: 12px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--at-bg);
+  background: var(--at-fg);
+  padding: 4px 8px;
+  border-radius: 5px;
+  pointer-events: none;
+}
+.at-pin-right .at-size-label {
+  right: auto;
+  left: 12px;
+}
+.at-reordering .at-line-row {
+  box-shadow: inset 0 -1px color-mix(in srgb, var(--at-line) 80%, var(--at-bg));
+}
+.at-reordering,
+.at-reordering * {
+  cursor: grabbing !important;
+}
+.at-reordering .at-resize {
+  visibility: hidden;
+}
+.at-lift.at-cell {
+  z-index: 4;
+  background: color-mix(in srgb, var(--at-soft) 82%, var(--at-line));
+  box-shadow:
+    -6px 0 10px -6px #0e233033,
+    6px 0 10px -6px #0e233033,
+    inset 1px 0 var(--at-line),
+    inset -1px 0 var(--at-line);
+  will-change: transform;
+}
+.at-cols .at-lift.at-cell {
+  background: color-mix(in srgb, var(--at-soft) 82%, var(--at-accent));
+  color: var(--at-accent);
+}
+.at-reordering .at-shift {
+  transition: transform 135ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .at-reordering .at-shift {
+    transition: none;
+  }
 }
