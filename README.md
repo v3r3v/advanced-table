@@ -1,0 +1,134 @@
+# Atlas Advanced Table
+
+A React and TypeScript data grid for teams moving large spreadsheets into database-backed apps. The component uses TanStack Table and Virtual. An editable order ledger demonstrates the same grid against a million synthetic rows in SQL Server, a small local array and a hierarchy.
+
+![Order ledger showing pinned fields, views, SQL Server totals and pagination](docs/ledger.png)
+
+## Try it locally
+
+Use Node 24 and npm. From a checkout of this repository, run
+
+```sh
+npm ci
+npm run dev
+```
+
+Open the [playground](http://127.0.0.1:5175/) or [interactive documentation](http://127.0.0.1:5175/#docs). The default example connects to the database below. Without SQL Server, open one of the in-memory examples directly.
+
+| Playground | Try this |
+| --- | --- |
+| [Spreadsheet](http://127.0.0.1:5175/#sheet) | Double-click a value, paste a rectangle or select two rows and choose Edit. |
+| [Grouped rows](http://127.0.0.1:5175/#groups) | Drag the last row of a group onto the next header. Choose View group to browse all matches in it. |
+| [Tree rows](http://127.0.0.1:5175/#tree) | Expand orders to see their line items. This example is read-only. |
+| [Virtual scroll](http://127.0.0.1:5175/#scroll) | Jump to the last 100,000-row section of the SQL dataset. Scroll to request individual blocks. |
+
+Local examples keep edits in memory. SQL edits persist. The main playground stores the active layout and named views in this browser. The direct example links open fresh layouts.
+
+### SQL Server demo
+
+The demo uses a local SQL Server instance, Windows integrated authentication, Microsoft ODBC Driver 18, and the native `msnodesqlv8` driver. The Node process connects under its Windows identity. The default connection trusts the local server certificate.
+
+On a **new** instance, create the dedicated sample database once from the repository root with a Windows login allowed to create databases. Skip this step if `AtlasTableDemo` is already installed.
+
+```powershell
+sqlcmd -S localhost -E -C -b -I -i server/setup.sql
+```
+
+Keep `-b` so sqlcmd stops if the database exists. The script creates `AtlasTableDemo.dbo.AtlasOrders`, one million fictional orders, a computed amount, indexes and sparse ranks for manual ordering. It includes the rank migration. Expect a persistent database and disk usage for data, indexes and the transaction log.
+
+For a different local demo instance, set `ATLAS_SQL_CONNECTION` to a server-side ODBC connection string in the process environment or a local ignored `.env` file. Restart the dev server after server or environment changes. Never put credentials in the client bundle.
+
+## Reuse the component
+
+Use the repository as an npm Git dependency in a React 18.2 or 19 project. Pin a reviewed commit for repeatable builds.
+
+```sh
+npm install git+https://github.com/v3r3v/advanced-table.git
+```
+
+Alternatively run `npm pack` inside the checkout, then install the resulting `v3r3v-advanced-table-0.1.0.tgz` in the consuming project. The package includes the ESM component, type declarations, stylesheet and guides. The SQL driver, seed data, Vite playground and browser tests stay in the development project.
+
+```tsx
+import { AdvancedTable, memorySource, type Field } from '@v3r3v/advanced-table'
+import '@v3r3v/advanced-table/style.css'
+
+type Item = { id: number; revision: number; item: string; units: number }
+
+const fields: Field<Item>[] = [
+  { key: 'item', label: 'Product', editable: true },
+  {
+    key: 'units', label: 'Units', type: 'number', editable: true,
+    validate: n => Number.isInteger(n) && +n >= 0 ? undefined : 'Enter whole units',
+  },
+]
+
+const source = memorySource<Item>([
+  { id: 1, revision: 0, item: 'Task chair', units: 4 },
+  { id: 2, revision: 0, item: 'Desk lamp', units: 7 },
+], { sum: ['units'] })
+
+export function Inventory() {
+  return <AdvancedTable label="Stock" source={source} columns={fields} storageKey="stock-v1" />
+}
+```
+
+Switch to a backend by defining `const source = httpSource<Item>('/api')` with the named import `httpSource`. For a different API shape, implement [Source<T>](src/types.ts). Only `query` is required. Keep the source and column array stable, give every row a unique string or numeric ID and increment its numeric revision after writes. A read-only source can expose just `query`.
+
+### Customize your grid
+
+| Prop or field | Use |
+| --- | --- |
+| `columns` | Declare typed keys, display labels, widths, sections, options, alignment, editability and grouping. |
+| `render`, `format`, `validate` | Supply custom cells, human-readable values and field checks. The underlying data stays available for editing, copying and export. |
+| `views`, `storageKey` | Provide default tabs and optionally remember preferences in localStorage. Scope keys by user, dataset and schema version. |
+| `detail`, `childrenOf` | Render an expanded detail panel or a nested hierarchy. Tree paging and aggregates refer to parent records. |
+| `selectionActions`, `summarizeSelection` | Add domain actions and summaries to the floating selection bar. |
+| `onQuery` | Observe block requests for instrumentation. |
+
+See [the order columns and views](demo/orders.tsx), [the host app](demo/App.tsx), and [the complete type definitions](src/types.ts). Override the `.atlas` CSS variables after importing the stylesheet. The playground includes light and dark themes.
+
+```css
+.inventory .atlas {
+  --at-height: 640px;
+  --at-accent: #3153b7;
+  --at-highlight: #edf3ff;
+  --at-radius: 6px;
+}
+```
+
+### Work with the data
+
+- **Analyze** — Combine up to 12 conditions with AND or OR. Shift-click headers for up to six sort fields. The SQL demo treats a numeric search as an exact order ID. Totals apply to the filtered result. Groups show loaded page rows and full group counts and totals.
+- **Edit** — Double-click, press Enter or F2, or type in Spreadsheet mode. Enter saves, Tab advances and Escape cancels. Shift and arrows extend a selection. Copy or paste tab-separated cells within loaded rows. A paste or a multi-page bulk edit can update up to 500 rows at once.
+- **Undo** — Use Ctrl or Command with Z, and Shift+Z to redo. The last 50 edit batches are session-local. Undo writes a version-checked inverse patch. Refreshing or moving a row clears history.
+- **Organize** — Drag headers to reorder and resize at the divider. Columns also has keyboard controls for reordering, visibility and pinning. Clear sorting to drag rows, or click the row grip. Dropping on a group header changes membership while preserving manual rank.
+- **Display** — Choose Pages, Virtual scroll or Spreadsheet, grouped headers and column totals. Styles include Default, Dense, Striped, Bordered, Borderless and Card. On narrow screens column pinning relaxes to preserve room for scrolling.
+- **Export** — Download the current loaded rows, a selection, or all filtered rows in the order of the visible columns. CSV output quotes cells and prefixes formula-like text. This is a database workflow with CSV and clipboard interchange. Excel workbook import, formulas, macros and pivot tables are outside the component.
+
+## Server contract
+
+The HTTP adapter sends same-origin POST requests. See [API handlers](server/api.mjs), [query builder](server/query.mjs) and [SQL operations](server/db.mjs).
+
+| Route | Input | Output |
+| --- | --- | --- |
+| `/query` | JSON with `offset`, `limit`, `search`, `filters`, `logic`, `sort`, optional `group` and `scope` | `{ rows, total, totals, groups, ms, engine }` |
+| `/edit` | `{ changes: [{ id, revision, patch }] }` | Array of updated IDs and revisions. A stale revision rolls back the batch and returns HTTP 409. |
+| `/move` | `{ id, revision, target, group? }` with an adjacent target ID or null and optional `{ field, value }` | Updated ID and revision |
+| `/export` | URL-encoded form field `query` with JSON query and `columns` | CSV attachment streamed with backpressure, ignoring page boundaries |
+
+The SQL example parameterizes filter values and checks column names and editable fields. It pages narrow keys for deep offsets and uses a stable order. Aggregates are cached in-process for 15 seconds and invalidated on local writes. External writes can temporarily leave totals stale. Pages and aggregates are separate reads, so concurrent edits may change the result between requests.
+
+Virtual mode uses 200-row blocks, a six-block cache, cancellation, overscan and 100,000-row sections to keep scroll heights practical. Wide grids window columns. Use paged mode for groups, expanded rows or manual moves. The demo caps groups at 500 and requires filtering larger sets. Repeated moves into a depleted rank interval require rebalancing. Real workloads need appropriate indexes and measurements for their own filters, text searches, exports and edits.
+
+**Deployment boundary** — The included Vite API is a loopback development example. Only synthetic data belongs here. A shared app needs authenticated users, server-enforced row and field permissions, export controls, an audit trail and a restricted SQL identity. Client visibility and localStorage preferences provide no access control. Keep sensitive search terms out of persisted views. The static `site/` build requires its own deployed API for remote examples.
+
+## Checks
+
+| Command | Coverage |
+| --- | --- |
+| `npm run build` | Type checking, library output under `dist/` and static playground under `site/` |
+| `npm test` | Unit tests for adapters, validation, CSV, SQL generation and seed consistency |
+| `npm run test:sql` | Opt-in local synthetic database checks for deep paging, groups, rollback, editing and moves. Restores sample values and position, advancing revisions. |
+| `npm run check` | Headless installed Chrome and CSV integration checks. Start the seeded playground first on 127.0.0.1 port 5175. Expects the original synthetic example rows. |
+
+To regenerate the setup file after changing the sample schema, run `node scripts/setup.mjs`. This regenerates the file only.

@@ -1,0 +1,47 @@
+-- Run explicitly with sqlcmd -b. Refuse to reuse an existing database.
+USE master
+GO
+IF DB_ID(N'AtlasTableDemo') IS NOT NULL THROW 50001, 'AtlasTableDemo already exists. No changes made.', 1;
+GO
+CREATE DATABASE AtlasTableDemo;
+GO
+USE AtlasTableDemo
+GO
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+SET ANSI_WARNINGS ON;
+SET ARITHABORT ON;
+SET NOCOUNT ON;
+SET XACT_ABORT ON;
+CREATE TABLE dbo.AtlasOrders(
+id int NOT NULL PRIMARY KEY,customer nvarchar(90) NOT NULL,status nvarchar(20) NOT NULL,
+placed char(10) NOT NULL,region nvarchar(50) NOT NULL,product nvarchar(90) NOT NULL,
+quantity int NOT NULL CHECK(quantity BETWEEN 1 AND 999999),
+price decimal(12,2) NOT NULL CHECK(price BETWEEN 0 AND 99999999.99),
+owner nvarchar(60) NOT NULL,notes nvarchar(400) NOT NULL,revision int NOT NULL,
+amount AS (quantity * price) PERSISTED );
+WITH digit(d) AS (SELECT d FROM (VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) AS nums(d)),
+seq(n) AS (SELECT a.d+10*b.d+100*c.d+1000*d.d+10000*e.d+100000*f.d+1 FROM digit a CROSS JOIN digit b CROSS JOIN digit c CROSS JOIN digit d CROSS JOIN digit e CROSS JOIN digit f)
+INSERT dbo.AtlasOrders([id],[customer],[status],[placed],[region],[product],[quantity],[price],[owner],[notes],[revision])
+select n, CASE (n-1+n/17) % 24 WHEN 0 THEN 'Pine & Field' WHEN 1 THEN 'Orbit Supply' WHEN 2 THEN 'Daybreak Labs' WHEN 3 THEN 'Kiteworks' WHEN 4 THEN 'Acorn Studio' WHEN 5 THEN 'Forma Goods' WHEN 6 THEN 'Copperline' WHEN 7 THEN 'Juniper Co.' WHEN 8 THEN 'Sundial' WHEN 9 THEN 'Wayfinder' WHEN 10 THEN 'Mosaic Works' WHEN 11 THEN 'Vela Systems' WHEN 12 THEN 'Fieldstone' WHEN 13 THEN 'Ember Textiles' WHEN 14 THEN 'Haven & Co.' WHEN 15 THEN 'Cloudwell' WHEN 16 THEN 'Cobalt Press' WHEN 17 THEN 'Vertex Tools' WHEN 18 THEN 'Willow Goods' WHEN 19 THEN 'Parkside' WHEN 20 THEN 'Nexus Retail' WHEN 21 THEN 'Altura Design' WHEN 22 THEN 'Highline' WHEN 23 THEN 'Oak & Reed' END, CASE (n-1+n/6) % 11 WHEN 0 THEN 'Delivered' WHEN 1 THEN 'In transit' WHEN 2 THEN 'Processing' WHEN 3 THEN 'Delivered' WHEN 4 THEN 'Pending' WHEN 5 THEN 'Delivered' WHEN 6 THEN 'In transit' WHEN 7 THEN 'Cancelled' WHEN 8 THEN 'Delivered' WHEN 9 THEN 'Processing' WHEN 10 THEN 'In transit' END, CONVERT(char(10),DATEADD(day,-((n-1)/1373),CAST('20261230' as date)),23), CASE (n-1+n/8) % 9 WHEN 0 THEN 'United States' WHEN 1 THEN 'Germany' WHEN 2 THEN 'Canada' WHEN 3 THEN 'Japan' WHEN 4 THEN 'Australia' WHEN 5 THEN 'United Kingdom' WHEN 6 THEN 'Spain' WHEN 7 THEN 'France' WHEN 8 THEN 'Mexico' END, CASE (n*7+n/9) % 12 WHEN 0 THEN 'Studio desk' WHEN 1 THEN 'Cable organizer' WHEN 2 THEN 'Task chair' WHEN 3 THEN 'Monitor arm' WHEN 4 THEN 'Laptop stand' WHEN 5 THEN 'Desk lamp' WHEN 6 THEN 'Filing cabinet' WHEN 7 THEN 'Docking station' WHEN 8 THEN 'Acoustic panel' WHEN 9 THEN 'Standing mat' WHEN 10 THEN 'Side table' WHEN 11 THEN 'Storage box' END, (n*19+n/7)%48+1, (((n % 84900)*7919 % 84900)+3500)/100.0, CASE (n*3+n/11) % 8 WHEN 0 THEN 'Lea Park' WHEN 1 THEN 'Noah Hill' WHEN 2 THEN 'Amir Khan' WHEN 3 THEN 'Ines Silva' WHEN 4 THEN 'Evan Lane' WHEN 5 THEN 'Mia Santos' WHEN 6 THEN 'Owen Reed' WHEN 7 THEN 'Zoe Patel' END, '', 0 from seq;
+CREATE INDEX IX_AtlasOrders_status ON AtlasOrders ([status], id);
+CREATE INDEX IX_AtlasOrders_customer ON AtlasOrders ([customer], id);
+CREATE INDEX IX_AtlasOrders_placed ON AtlasOrders ([placed], id);
+CREATE INDEX IX_AtlasOrders_amount ON AtlasOrders ([amount], id);
+CREATE INDEX IX_AtlasOrders_region ON AtlasOrders ([region], id);
+SELECT COUNT_BIG(*) AS seeded FROM dbo.AtlasOrders;
+GO
+-- Run once, only on the Atlas demo. Use sparse ranks to avoid renumbering other rows.
+USE AtlasTableDemo;
+GO
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+SET ANSI_WARNINGS ON;
+SET ARITHABORT ON;
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+ALTER TABLE dbo.AtlasOrders ADD manualOrder bigint NULL;
+EXEC(N'ALTER TABLE dbo.AtlasOrders ADD sortKey AS (ISNULL(manualOrder,CONVERT(bigint,id)*1000000000)) PERSISTED;');
+EXEC(N'CREATE UNIQUE INDEX IX_AtlasOrders_rank ON dbo.AtlasOrders(sortKey);');
+COMMIT;
+GO
